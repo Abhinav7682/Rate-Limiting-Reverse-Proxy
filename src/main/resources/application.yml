@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: Rate-Limiting-Reverse-Proxy
+  threads:
+    virtual:
+      enabled: true
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+proxy:
+  routes:
+    - id: api-service
+      path-prefix: /api
+      upstreams:
+        - http://localhost:8081
+        - http://localhost:8082
+      rate-limit-capacity: 100
+      rate-limit-refill-per-second: 50
+      load-balancer-strategy: ROUND_ROBIN
