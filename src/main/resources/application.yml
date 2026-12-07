@@ -11,6 +11,14 @@ spring:
       timeout: 500ms
 
 proxy:
+  health-check:
+    enabled: true
+    interval: 5s
+    timeout: 1s
+    path: /health
+  circuit-breaker:
+    failure-threshold: 5
+    cooldown: 15s
   routes:
     - id: api-service
       path-prefix: /api
