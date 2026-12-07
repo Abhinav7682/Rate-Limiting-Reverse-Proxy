@@ -21,8 +21,8 @@ public record ProxyProperties(
             String id,
             String pathPrefix,
             List<String> upstreams,
-            int rateLimitCapacity,
-            int rateLimitRefillPerSecond,
+            @DefaultValue("100") int rateLimitCapacity,
+            @DefaultValue("50") int rateLimitRefillPerSecond,
             @DefaultValue("ROUND_ROBIN") LoadBalancerStrategy loadBalancerStrategy
     ) {
 
