@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gateway Telemetry — Rate-Limiting Reverse Proxy</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #fafafa;
+            color: #09090b;
+        }
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-variant-numeric: tabular-nums;
+        }
+    </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-zinc-900 selection:text-white">
+<div class="max-w-6xl mx-auto px-6 py-8 space-y-6">
+
+    <!-- Top Header -->
+    <header class="border-b border-zinc-900 pb-5 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+        <div>
+            <div class="flex items-center gap-2.5 text-xs uppercase tracking-widest text-zinc-500 mono">
+                <span id="poll-dot" class="inline-block h-2 w-2 rounded-full bg-zinc-900"></span>
+                <span id="poll-status">POLLING /admin/stats · 2s</span>
+            </div>
+            <h1 class="mt-1 text-2xl font-semibold tracking-tight text-zinc-950">
+                Reverse Proxy Telemetry
+            </h1>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs mono">
+            <span class="px-2.5 py-1 border border-zinc-300 bg-white text-zinc-700">
+                THREADS: <strong id="vt-status" class="text-zinc-950">—</strong>
+            </span>
+            <span class="px-2.5 py-1 border border-zinc-300 bg-white text-zinc-700">
+                LIMITER: <strong id="limiter-mode" class="text-zinc-950">—</strong>
+            </span>
+            <span class="px-2.5 py-1 border border-zinc-300 bg-white text-zinc-700">
+                UPSTREAMS: <strong id="healthy-ratio" class="text-zinc-950">—</strong>
+            </span>
+            <button id="refresh-btn"
+                    type="button"
+                    class="px-3 py-1 border border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800 active:bg-zinc-950 transition-colors cursor-pointer">
+                REFRESH
+            </button>
+        </div>
+    </header>
+
+    <!-- Error Banner -->
+    <div id="error-banner"
+         class="hidden border border-zinc-900 bg-zinc-900 text-white px-4 py-3 text-xs mono flex items-center justify-between">
+        <span id="error-message">Unable to fetch telemetry from /admin/stats.</span>
+        <span>RETRYING IN 2s</span>
+    </div>
+
+    <!-- KPI Summary Row -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-px bg-zinc-300 border border-zinc-900">
+        <div class="bg-white p-5">
+            <div class="text-[11px] uppercase tracking-wider text-zinc-500 mono">Total Requests</div>
+            <div id="kpi-total" class="mt-2 text-3xl font-semibold mono text-zinc-950">0</div>
+        </div>
+        <div class="bg-white p-5">
+            <div class="text-[11px] uppercase tracking-wider text-zinc-500 mono">Forwarded</div>
+            <div id="kpi-forwarded" class="mt-2 text-3xl font-semibold mono text-zinc-950">0</div>
+        </div>
+        <div class="bg-white p-5">
+            <div class="text-[11px] uppercase tracking-wider text-zinc-500 mono">Rate-Limited (429)</div>
+            <div id="kpi-rate-limited" class="mt-2 text-3xl font-semibold mono text-zinc-950">0</div>
+        </div>
+        <div class="bg-white p-5">
+            <div class="text-[11px] uppercase tracking-wider text-zinc-500 mono">Avg Latency</div>
+            <div class="mt-2 flex items-baseline gap-1">
+                <span id="kpi-avg-latency" class="text-3xl font-semibold mono text-zinc-950">0.00</span>
+                <span class="text-xs text-zinc-500 mono">ms</span>
+            </div>
+        </div>
+        <div class="bg-white p-5 col-span-2 md:col-span-1">
+            <div class="text-[11px] uppercase tracking-wider text-zinc-500 mono">P95 Latency</div>
+            <div class="mt-2 flex items-baseline gap-1">
+                <span id="kpi-p95-latency" class="text-3xl font-semibold mono text-zinc-950">0.00</span>
+                <span class="text-xs text-zinc-500 mono">ms</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- Routes & Upstreams Section -->
+    <section class="space-y-4">
+        <div class="flex items-center justify-between">
+            <h2 class="text-xs uppercase tracking-widest text-zinc-600 mono">Routes &amp; Upstream Nodes</h2>
+            <span id="last-updated" class="text-xs text-zinc-500 mono">Updated: —</span>
+        </div>
+
+        <div id="routes-container" class="space-y-4">
+            <div class="border border-zinc-300 bg-white p-6 text-xs text-zinc-500 mono">
+                Waiting for telemetry...
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer Links -->
+    <footer class="pt-4 border-t border-zinc-200 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 mono">
+        <div>Rate-Limiting Reverse Proxy · Java 21 + Spring Boot</div>
+        <div class="flex items-center gap-4">
+            <a href="/admin/stats" target="_blank" class="underline hover:text-zinc-950">/admin/stats</a>
+            <a href="/actuator/health" target="_blank" class="underline hover:text-zinc-950">/actuator/health</a>
+            <a href="/actuator/metrics" target="_blank" class="underline hover:text-zinc-950">/actuator/metrics</a>
+        </div>
+    </footer>
+</div>
+
+<script>
+    const POLL_INTERVAL_MS = 2000;
+
+    function escapeHtml(value) {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function formatNumber(value) {
+        return Number(value || 0).toLocaleString("en-US");
+    }
+
+    function formatMs(value) {
+        const num = Number(value || 0);
+        return num.toFixed(2);
+    }
+
+    function renderHealthBadge(healthy) {
+        if (healthy) {
+            return '<span class="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] mono border border-zinc-900 bg-zinc-900 text-white">' +
+                '<span class="h-1.5 w-1.5 rounded-full bg-white"></span>HEALTHY</span>';
+        }
+        return '<span class="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] mono border border-zinc-900 bg-white text-zinc-900 line-through">' +
+            'UNHEALTHY</span>';
+    }
+
+    function renderCircuitBadge(state) {
+        const normalized = String(state || "UNKNOWN");
+        if (normalized === "CLOSED") {
+            return '<span class="inline-block px-2 py-0.5 text-[11px] mono border border-zinc-300 bg-zinc-50 text-zinc-900">CLOSED</span>';
+        }
+        if (normalized === "HALF_OPEN") {
+            return '<span class="inline-block px-2 py-0.5 text-[11px] mono border border-dashed border-zinc-900 bg-white text-zinc-950 font-semibold">HALF_OPEN</span>';
+        }
+        return '<span class="inline-block px-2 py-0.5 text-[11px] mono border border-zinc-950 bg-zinc-950 text-white font-semibold">OPEN</span>';
+    }
+
+    function renderRoutes(routes) {
+        const container = document.getElementById("routes-container");
+        if (!Array.isArray(routes) || routes.length === 0) {
+            container.innerHTML = '<div class="border border-zinc-300 bg-white p-6 text-xs text-zinc-500 mono">No routes configured.</div>';
+            return;
+        }
+
+        container.innerHTML = routes.map(route => {
+            const upstreamRows = (route.upstreams || []).map(upstream => `
+                <tr class="border-t border-zinc-200">
+                    <td class="px-4 py-3 mono text-xs text-zinc-900 break-all">${escapeHtml(upstream.url)}</td>
+                    <td class="px-4 py-3">${renderHealthBadge(upstream.healthy)}</td>
+                    <td class="px-4 py-3">${renderCircuitBadge(upstream.circuitBreakerState)}</td>
+                    <td class="px-4 py-3 text-right mono text-xs text-zinc-700">${formatNumber(upstream.consecutiveFailures)}</td>
+                </tr>
+            `).join("");
+
+            return `
+                <div class="border border-zinc-900 bg-white">
+                    <div class="px-4 py-3 bg-zinc-50 border-b border-zinc-300 flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <span class="text-sm font-semibold text-zinc-950">${escapeHtml(route.id)}</span>
+                            <span class="px-2 py-0.5 text-xs mono border border-zinc-300 bg-white text-zinc-800">${escapeHtml(route.pathPrefix)}</span>
+                            <span class="text-xs mono text-zinc-600">${escapeHtml(route.loadBalancerStrategy)}</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-4 text-xs mono text-zinc-700">
+                            <span>LIMIT: <strong class="text-zinc-950">${formatNumber(route.rateLimitCapacity)}</strong> (${formatNumber(route.rateLimitRefillPerSecond)}/s)</span>
+                            <span>FWD: <strong class="text-zinc-950">${formatNumber(route.forwardedRequests)}</strong></span>
+                            <span>429: <strong class="text-zinc-950">${formatNumber(route.rateLimitedCount)}</strong></span>
+                        </div>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="text-[11px] uppercase tracking-wider text-zinc-500 mono bg-white">
+                                    <th class="px-4 py-2.5 font-medium">Upstream</th>
+                                    <th class="px-4 py-2.5 font-medium">Health</th>
+                                    <th class="px-4 py-2.5 font-medium">Circuit Breaker</th>
+                                    <th class="px-4 py-2.5 font-medium text-right">Consecutive Failures</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${upstreamRows}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }).join("");
+    }
+
+    function renderStats(data) {
+        document.getElementById("kpi-total").textContent = formatNumber(data.totalRequests);
+        document.getElementById("kpi-forwarded").textContent = formatNumber(data.forwardedRequests);
+        document.getElementById("kpi-rate-limited").textContent = formatNumber(data.rateLimitedCount);
+        document.getElementById("kpi-avg-latency").textContent = formatMs(data.averageLatencyMs);
+        document.getElementById("kpi-p95-latency").textContent = formatMs(data.p95LatencyMs);
+
+        document.getElementById("vt-status").textContent = data.virtualThreadsEnabled ? "VIRTUAL (ON)" : "PLATFORM";
+        document.getElementById("limiter-mode").textContent = data.rateLimiterMode || "UNKNOWN";
+        document.getElementById("healthy-ratio").textContent = `${data.healthyUpstreams ?? 0}/${data.totalUpstreams ?? 0}`;
+
+        const ts = data.timestamp ? new Date(data.timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
+        document.getElementById("last-updated").textContent = `Updated: ${ts}`;
+
+        renderRoutes(data.routes || []);
+    }
+
+    async function fetchStats() {
+        const errorBanner = document.getElementById("error-banner");
+        const errorMsg = document.getElementById("error-message");
+        const pollStatus = document.getElementById("poll-status");
+        const pollDot = document.getElementById("poll-dot");
+
+        try {
+            const response = await fetch("/admin/stats", { cache: "no-store" });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const data = await response.json();
+            renderStats(data);
+            errorBanner.classList.add("hidden");
+            pollStatus.textContent = "POLLING /admin/stats · 2s";
+            pollDot.className = "inline-block h-2 w-2 rounded-full bg-zinc-900";
+        } catch (err) {
+            errorMsg.textContent = `Telemetry fetch failed (${err.message}).`;
+            errorBanner.classList.remove("hidden");
+            pollStatus.textContent = "DISCONNECTED · RETRYING";
+            pollDot.className = "inline-block h-2 w-2 rounded-full border border-zinc-900 bg-white";
+        }
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", fetchStats);
+    fetchStats();
+    setInterval(fetchStats, POLL_INTERVAL_MS);
+</script>
+</body>
+</html>

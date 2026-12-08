@@ -1,6 +1,7 @@
 package com.proxy.filter;
 
 import com.proxy.config.ProxyProperties.RouteConfig;
+import com.proxy.metrics.ProxyMetrics;
 import com.proxy.proxy.ProxyErrorResponse;
 import com.proxy.proxy.RouteMatcher;
 import com.proxy.ratelimit.RateLimitResult;
@@ -46,11 +47,18 @@ public class RateLimitingFilter extends OncePerRequestFilter implements Ordered 
     private final RateLimiter rateLimiter;
     private final RouteMatcher routeMatcher;
     private final ObjectMapper objectMapper;
+    private final ProxyMetrics proxyMetrics;
 
-    public RateLimitingFilter(RateLimiter rateLimiter, RouteMatcher routeMatcher, ObjectMapper objectMapper) {
+    public RateLimitingFilter(
+            RateLimiter rateLimiter,
+            RouteMatcher routeMatcher,
+            ObjectMapper objectMapper,
+            ProxyMetrics proxyMetrics
+    ) {
         this.rateLimiter = rateLimiter;
         this.routeMatcher = routeMatcher;
         this.objectMapper = objectMapper;
+        this.proxyMetrics = proxyMetrics;
     }
 
     @Override
@@ -101,6 +109,8 @@ public class RateLimitingFilter extends OncePerRequestFilter implements Ordered 
             filterChain.doFilter(request, response);
             return;
         }
+
+        proxyMetrics.recordRateLimited(bucketScope);
 
         long retryAfter = Math.max(1L, result.retryAfterSeconds());
         response.setHeader(HEADER_RETRY_AFTER, String.valueOf(retryAfter));

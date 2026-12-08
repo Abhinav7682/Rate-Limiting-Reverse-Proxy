@@ -10,13 +10,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.proxy.config.CircuitBreakerProperties;
 import com.proxy.config.ProxyProperties;
 import com.proxy.config.ProxyProperties.LoadBalancerStrategy;
 import com.proxy.config.ProxyProperties.RouteConfig;
+import com.proxy.loadbalancer.UpstreamHealthRegistry;
+import com.proxy.metrics.ProxyMetrics;
 import com.proxy.proxy.RouteMatcher;
 import com.proxy.ratelimit.RateLimitResult;
 import com.proxy.ratelimit.RateLimiter;
+import com.proxy.ratelimit.ResilientRateLimiter;
+import com.proxy.resilience.CircuitBreakerRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.FilterChain;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
 class RateLimitingFilterTest {
 
     private RateLimiter rateLimiter;
+    private ProxyMetrics proxyMetrics;
+    private SimpleMeterRegistry meterRegistry;
     private RateLimitingFilter filter;
     private ObjectMapper objectMapper;
 
@@ -44,9 +53,18 @@ class RateLimitingFilterTest {
                 10,
                 LoadBalancerStrategy.ROUND_ROBIN
         );
-        RouteMatcher routeMatcher = new RouteMatcher(new ProxyProperties(List.of(apiRoute)));
+        ProxyProperties proxyProperties = new ProxyProperties(List.of(apiRoute));
+        RouteMatcher routeMatcher = new RouteMatcher(proxyProperties);
+        meterRegistry = new SimpleMeterRegistry();
+        proxyMetrics = new ProxyMetrics(
+                meterRegistry,
+                proxyProperties,
+                new UpstreamHealthRegistry(),
+                new CircuitBreakerRegistry(new CircuitBreakerProperties(5, Duration.ofSeconds(15))),
+                mock(ResilientRateLimiter.class)
+        );
         objectMapper = JsonMapper.builder().build();
-        filter = new RateLimitingFilter(rateLimiter, routeMatcher, objectMapper);
+        filter = new RateLimitingFilter(rateLimiter, routeMatcher, objectMapper, proxyMetrics);
     }
 
     @Test
@@ -149,5 +167,7 @@ class RateLimitingFilterTest {
         assertThat(json.get("message").asString()).contains("Rate limit exceeded");
         assertThat(json.get("path").asString()).isEqualTo("/api/orders");
         assertThat(json.hasNonNull("timestamp")).isTrue();
+        assertThat(meterRegistry.get("proxy.requests.rate_limited").tag("route", "api-service").counter().count())
+                .isEqualTo(1.0);
     }
 }

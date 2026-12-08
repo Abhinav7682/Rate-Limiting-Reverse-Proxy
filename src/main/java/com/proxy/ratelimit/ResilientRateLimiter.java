@@ -17,6 +17,7 @@ public class ResilientRateLimiter implements RateLimiter {
 
     private final RedisTokenBucketRateLimiter redisRateLimiter;
     private final InMemoryTokenBucketRateLimiter inMemoryRateLimiter;
+    private volatile RateLimiterMode activeMode = RateLimiterMode.REDIS;
 
     public ResilientRateLimiter(
             RedisTokenBucketRateLimiter redisRateLimiter,
@@ -30,11 +31,18 @@ public class ResilientRateLimiter implements RateLimiter {
     public RateLimitResult tryConsume(String key, long capacity, double refillPerSecond) {
         RateLimitArguments.validate(key, capacity, refillPerSecond);
         try {
-            return redisRateLimiter.tryConsume(key, capacity, refillPerSecond);
+            RateLimitResult result = redisRateLimiter.tryConsume(key, capacity, refillPerSecond);
+            activeMode = RateLimiterMode.REDIS;
+            return result;
         } catch (RuntimeException ex) {
+            activeMode = RateLimiterMode.IN_MEMORY_FALLBACK;
             log.warn("Redis rate limiter unavailable for key '{}'; falling back to in-memory limiter: {}",
                     key, ex.getMessage());
             return inMemoryRateLimiter.tryConsume(key, capacity, refillPerSecond);
         }
+    }
+
+    public RateLimiterMode activeMode() {
+        return activeMode;
     }
 }

@@ -10,6 +10,12 @@ spring:
       port: 6379
       timeout: 500ms
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+
 proxy:
   health-check:
     enabled: true

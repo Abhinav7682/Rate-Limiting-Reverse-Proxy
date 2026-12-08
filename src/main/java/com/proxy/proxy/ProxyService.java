@@ -5,10 +5,12 @@ import com.proxy.loadbalancer.LoadBalancer;
 import com.proxy.loadbalancer.LoadBalancerRegistry;
 import com.proxy.loadbalancer.UpstreamHealthRegistry;
 import com.proxy.loadbalancer.UpstreamLease;
+import com.proxy.metrics.ProxyMetrics;
 import com.proxy.resilience.CircuitBreaker;
 import com.proxy.resilience.CircuitBreakerRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -55,23 +57,28 @@ public class ProxyService {
     private final LoadBalancerRegistry loadBalancerRegistry;
     private final UpstreamHealthRegistry healthRegistry;
     private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final ProxyMetrics proxyMetrics;
 
     public ProxyService(
             @Qualifier("proxyRestClient") RestClient proxyRestClient,
             LoadBalancerRegistry loadBalancerRegistry,
             UpstreamHealthRegistry healthRegistry,
-            CircuitBreakerRegistry circuitBreakerRegistry
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            ProxyMetrics proxyMetrics
     ) {
         this.restClient = proxyRestClient;
         this.loadBalancerRegistry = loadBalancerRegistry;
         this.healthRegistry = healthRegistry;
         this.circuitBreakerRegistry = circuitBreakerRegistry;
+        this.proxyMetrics = proxyMetrics;
     }
 
     public ResponseEntity<?> forward(RouteConfig route, HttpServletRequest request, byte[] body) {
         Optional<AcquiredUpstream> acquired = acquireUpstream(route);
         if (acquired.isEmpty()) {
-            return buildServiceUnavailableResponse(route, request.getRequestURI());
+            ResponseEntity<ProxyErrorResponse> unavailable = buildServiceUnavailableResponse(route, request.getRequestURI());
+            proxyMetrics.recordForwardedRequest(route.id(), unavailable.getStatusCode().value());
+            return unavailable;
         }
 
         try (AcquiredUpstream target = acquired.get()) {
@@ -89,6 +96,7 @@ public class ProxyService {
             }
 
             boolean outcomeRecorded = false;
+            long startNanos = System.nanoTime();
             try {
                 ResponseEntity<byte[]> response = requestSpec.exchange((clientRequest, clientResponse) -> {
                     byte[] responseBody = clientResponse.getBody().readAllBytes();
@@ -104,6 +112,10 @@ public class ProxyService {
                     target.circuitBreaker().recordSuccess();
                 }
                 outcomeRecorded = true;
+                int statusCode = response != null
+                        ? response.getStatusCode().value()
+                        : HttpStatus.BAD_GATEWAY.value();
+                proxyMetrics.recordForwardedRequest(route.id(), statusCode);
                 return response;
             } catch (ResourceAccessException ex) {
                 target.circuitBreaker().recordFailure();
@@ -115,11 +127,13 @@ public class ProxyService {
                         "Upstream request failed for route '" + route.id() + "': " + ex.getMessage(),
                         request.getRequestURI()
                 );
+                proxyMetrics.recordForwardedRequest(route.id(), HttpStatus.BAD_GATEWAY.value());
                 return ResponseEntity
                         .status(HttpStatus.BAD_GATEWAY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(error);
             } finally {
+                proxyMetrics.recordUpstreamLatency(route.id(), Duration.ofNanos(System.nanoTime() - startNanos));
                 if (!outcomeRecorded) {
                     target.circuitBreaker().recordFailure();
                 }

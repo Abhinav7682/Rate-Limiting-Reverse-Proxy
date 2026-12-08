@@ -34,6 +34,7 @@ class ResilientRateLimiterTest {
         RateLimitResult result = resilientLimiter.tryConsume("api:client-1", 10, 5.0);
 
         assertThat(result).isEqualTo(new RateLimitResult(true, 10, 9, 0));
+        assertThat(resilientLimiter.activeMode()).isEqualTo(RateLimiterMode.REDIS);
     }
 
     @Test
@@ -58,6 +59,7 @@ class ResilientRateLimiterTest {
         assertThat(third.limit()).isEqualTo(2);
         assertThat(third.remaining()).isZero();
         assertThat(third.retryAfterSeconds()).isEqualTo(1L);
+        assertThat(resilientLimiter.activeMode()).isEqualTo(RateLimiterMode.IN_MEMORY_FALLBACK);
 
         assertThat(output.getOut() + output.getErr())
                 .contains("WARN")
