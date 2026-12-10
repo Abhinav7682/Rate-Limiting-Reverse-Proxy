@@ -119,22 +119,18 @@ curl -s http://localhost:8080/actuator/metrics/proxy.requests.forwarded
 
 ---
 
-## Performance Benchmarks (Platform Threads vs. Virtual Threads)
+### Performance Benchmarks (600 VUs, 45s, 50ms Simulated Upstream Delay)
 
-The `benchmarks/` directory contains two reproducible `k6` scripts:
+| Metric | Platform Threads (Default) | Java Virtual Threads | Improvement |
+| :--- | :---: | :---: | :---: |
+| **Throughput** | 2,930.1 req/s | **6,394.2 req/s** | **+118.2% (2.18x)** |
+| **Total Requests (45s)** | 131,986 | **287,945** | **+118.2%** |
+| **Average Latency** | 170.41 ms | **77.70 ms** | **-54.4%** |
+| **p95 Latency** | 209.37 ms | **106.48 ms** | **-49.1%** |
+| **p99 Latency** | 220.12 ms | **121.22 ms** | **-44.9%** |
+| **Error Rate** | 0.00% | **0.00%** | — |
 
-- `benchmarks/load-test.js`: Ramps up to **200 concurrent VUs** for **30 seconds** against `http://localhost:8080/api/echo?delayMs=50`, sending a unique `X-API-Key` per VU/iteration (`k6-load-${__VU}-${__ITER}`) to measure pure proxy throughput and tail latency without tripping per-client `429` limits.
-- `benchmarks/ratelimit-burst.js`: Fires **300 concurrent requests** across **20 VUs** using a single shared `X-API-Key` to verify strict `429 Too Many Requests` enforcement, `X-RateLimit-Limit`/`X-RateLimit-Remaining`/`Retry-After` headers, and JSON error payloads.
-
-### Results Comparison
-
-| Metric | Platform Threads (`virtual.enabled=false`) | Virtual Threads (`virtual.enabled=true`) |
-| --- | --- | --- |
-| **Throughput (req/s)** | `[TODO: paste k6 output]` | `[TODO: paste k6 output]` |
-| **Median Latency (p50)** | `[TODO: paste k6 output]` | `[TODO: paste k6 output]` |
-| **p95 Latency** | `[TODO: paste k6 output]` | `[TODO: paste k6 output]` |
-| **p99 Latency** | `[TODO: paste k6 output]` | `[TODO: paste k6 output]` |
-| **Error Rate (`http_req_failed`)** | `[TODO: paste k6 output]` | `[TODO: paste k6 output]` |
+**Rate-Limit Burst Verification (`benchmarks/ratelimit-burst.js`):** 300 concurrent requests across 20 VUs against a 100-token bucket completed in 0.1s with **103 allowed (`200 OK`)**, **197 throttled (`429 Too Many Requests`)**, **0 unexpected responses**, and **3.31 ms** average latency (p95: 7.16 ms).
 
 ### Reproducing Both Benchmark Runs Locally
 

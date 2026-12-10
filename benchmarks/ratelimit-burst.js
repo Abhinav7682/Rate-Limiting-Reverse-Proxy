@@ -3,8 +3,6 @@ import { check } from 'k6';
 import { Counter } from 'k6/metrics';
 
 const TARGET_URL = __ENV.TARGET_URL || 'http://localhost:8080/api/echo';
-// Fresh key per test execution ensures the bucket starts at full capacity (100 tokens).
-const BURST_API_KEY = __ENV.API_KEY || `k6-burst-${Date.now()}`;
 
 const allowedCounter = new Counter('allowed_200_requests');
 const rateLimitedCounter = new Counter('rate_limited_429_requests');
@@ -19,14 +17,21 @@ export const options = {
       maxDuration: '15s',
     },
   },
-  // Tell k6 that HTTP 429 is an expected outcome during burst verification, while 200 also passes.
   thresholds: {
-    allowed_200_requests: ['count>0', 'count<=200'],
-    rate_limited_429_requests: ['count>0'],
+    // 100-token bucket + 50/s refill over a sub-0.4s 300-req burst allows ~100-115 and blocks the rest.
+    allowed_200_requests: ['count>=100', 'count<=120'],
+    rate_limited_429_requests: ['count>=180'],
     unexpected_status_requests: ['count==0'],
     checks: ['rate==1.0'],
   },
 };
+
+export function setup() {
+  // Generated once in setup() so all VUs share the exact same X-API-Key bucket.
+  return {
+    apiKey: __ENV.API_KEY || `k6-burst-${Date.now()}`,
+  };
+}
 
 function getHeader(headers, targetName) {
   const lower = targetName.toLowerCase();
@@ -38,10 +43,10 @@ function getHeader(headers, targetName) {
   return undefined;
 }
 
-export default function () {
+export default function (data) {
   const res = http.get(TARGET_URL, {
     headers: {
-      'X-API-Key': BURST_API_KEY,
+      'X-API-Key': data.apiKey,
     },
     // Mark both 200 and 429 as expected statuses so http_req_failed only tracks unexpected failures.
     responseCallback: http.expectedStatuses(200, 429),

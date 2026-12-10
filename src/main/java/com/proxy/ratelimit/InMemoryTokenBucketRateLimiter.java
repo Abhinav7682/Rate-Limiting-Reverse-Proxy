@@ -54,7 +54,8 @@ public class InMemoryTokenBucketRateLimiter implements RateLimiter {
                 } else {
                     tokens = Math.min(capacity, tokens);
                 }
-                lastRefillMillis = nowMillis;
+                // Guard against a concurrent thread observing a slightly earlier clock sample before lock acquisition.
+                lastRefillMillis = Math.max(lastRefillMillis, nowMillis);
 
                 if (tokens >= 1.0) {
                     tokens -= 1.0;

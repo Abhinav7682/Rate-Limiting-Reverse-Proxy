@@ -23,7 +23,8 @@ else
         local refilled = (elapsed_ms / 1000.0) * refill_rate
         tokens = math.min(capacity, tokens + refilled)
     end
-    last_refill_ms = now_ms
+    -- Keep last_refill_ms monotonic across concurrent app-side clock samples.
+    last_refill_ms = math.max(last_refill_ms, now_ms)
 end
 
 local allowed = 0

@@ -132,6 +132,64 @@ class InMemoryTokenBucketRateLimiterTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void enforcesExact100TokenCapAcross300ConcurrentBurstRequests() throws Exception {
+        int totalRequests = 300;
+        long capacity = 100L;
+        InMemoryTokenBucketRateLimiter limiter = new InMemoryTokenBucketRateLimiter(
+                Clock.fixed(Instant.ofEpochMilli(1_000_000L), ZoneOffset.UTC)
+        );
+
+        CountDownLatch startGate = new CountDownLatch(1);
+        List<RateLimitResult> results = Collections.synchronizedList(new ArrayList<>(totalRequests));
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(20)) {
+            List<Future<?>> futures = new ArrayList<>(totalRequests);
+            for (int i = 0; i < totalRequests; i++) {
+                futures.add(executor.submit(() -> {
+                    try {
+                        startGate.await();
+                        results.add(limiter.tryConsume("api-service:api-key:k6-burst", capacity, 50.0));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                }));
+            }
+            startGate.countDown();
+            for (Future<?> future : futures) {
+                future.get(5, TimeUnit.SECONDS);
+            }
+        }
+
+        long allowedCount = results.stream().filter(RateLimitResult::allowed).count();
+        long rejectedCount = results.stream().filter(r -> !r.allowed()).count();
+        assertThat(allowedCount).isEqualTo(100L);
+        assertThat(rejectedCount).isEqualTo(200L);
+    }
+
+    @Test
+    void keepsLastRefillMonotonicUnderOutOfOrderClockSamples() {
+        MutableClock clock = new MutableClock(1_000_000L);
+        InMemoryTokenBucketRateLimiter limiter = new InMemoryTokenBucketRateLimiter(clock);
+
+        // Drain initial 2 tokens at t=1_000_000ms
+        assertThat(limiter.tryConsume("api:key", 2, 10.0).allowed()).isTrue();
+        assertThat(limiter.tryConsume("api:key", 2, 10.0).allowed()).isTrue();
+
+        // Advance 100ms -> refills 1 token; consume it (lastRefillMillis = 1_000_100)
+        clock.advanceMillis(100);
+        assertThat(limiter.tryConsume("api:key", 2, 10.0).allowed()).isTrue();
+
+        // Simulate a concurrent thread observing an earlier timestamp (1_000_050ms)
+        clock.advanceMillis(-50);
+        assertThat(limiter.tryConsume("api:key", 2, 10.0).allowed()).isFalse();
+
+        // Advance back to 1_000_100ms (0ms past the true last refill): must NOT refill extra tokens
+        clock.advanceMillis(50);
+        assertThat(limiter.tryConsume("api:key", 2, 10.0).allowed()).isFalse();
+    }
+
     private static final class MutableClock extends Clock {
         private final AtomicLong millis;
 

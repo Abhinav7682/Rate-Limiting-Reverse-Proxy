@@ -24,7 +24,7 @@ public final class MockUpstream {
         int port = parsePort(args);
         String instanceId = args.length > 1 && !args[1].isBlank() ? args[1] : "upstream-" + port;
 
-        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 1024);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
 
         server.createContext("/health", exchange -> handleHealth(exchange, instanceId));
